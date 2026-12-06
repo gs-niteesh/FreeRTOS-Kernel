@@ -39,6 +39,7 @@
 /* Scheduler includes. */
 #include "FreeRTOS.h"
 #include "task.h"
+#include "portMMU.h"
 
 #undef MPU_WRAPPERS_INCLUDED_FROM_API_FILE
 
@@ -252,6 +253,7 @@ BaseType_t xPortStartScheduler( void )
     }
     #endif /* configASSERT_DEFINED */
 
+    vPortEnableKernelMMU();
     vPortSetupTimerInterrupt();
 
     __asm volatile ( "csrw sscratch, zero" );
