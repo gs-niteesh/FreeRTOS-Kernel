@@ -36,7 +36,7 @@
 #endif
 /* *INDENT-ON* */
 
-#include "portShim.h"
+#include "portArch.h"
 
 /*-----------------------------------------------------------
  * Port specific definitions.
@@ -48,21 +48,16 @@
  *-----------------------------------------------------------
  */
 
+#if __riscv_xlen != 64
+    #error "The RISC-V_SV39 port requires RV64."
+#endif
+
 /* Type definitions. */
-#if __riscv_xlen == 64
-    #define portSTACK_TYPE           uint64_t
-    #define portBASE_TYPE            int64_t
-    #define portUBASE_TYPE           uint64_t
-    #define portMAX_DELAY            ( TickType_t ) 0xffffffffffffffffUL
-    #define portPOINTER_SIZE_TYPE    uint64_t
-#elif __riscv_xlen == 32
-    #define portSTACK_TYPE           uint32_t
-    #define portBASE_TYPE            int32_t
-    #define portUBASE_TYPE           uint32_t
-    #define portMAX_DELAY            ( TickType_t ) 0xffffffffUL
-#else /* if __riscv_xlen == 64 */
-    #error "Assembler did not define __riscv_xlen"
-#endif /* if __riscv_xlen == 64 */
+#define portSTACK_TYPE           uint64_t
+#define portBASE_TYPE            int64_t
+#define portUBASE_TYPE           uint64_t
+#define portMAX_DELAY            ( TickType_t ) 0xffffffffffffffffUL
+#define portPOINTER_SIZE_TYPE    uint64_t
 
 typedef portSTACK_TYPE   StackType_t;
 typedef portBASE_TYPE    BaseType_t;
@@ -76,19 +71,48 @@ typedef portUBASE_TYPE   TickType_t;
 #define portLONG                   long
 #define portSHORT                  short
 
-/* 32-bit tick type on a 32-bit architecture, so reads of the tick count do
- * not need to be guarded with a critical section. */
 #define portTICK_TYPE_IS_ATOMIC    1
+/*-----------------------------------------------------------*/
+
+/* MPU (MMU based) settings.  The port only supports MPU wrappers v2. */
+#if ( configENABLE_MPU != 1 )
+    #error "The RISC-V_SV39 port requires configENABLE_MPU to be 1."
+#endif
+
+#if ( configUSE_MPU_WRAPPERS_V1 != 0 )
+    #error "The RISC-V_SV39 port only supports MPU wrappers v2 (configUSE_MPU_WRAPPERS_V1 = 0)."
+#endif
+
+#ifndef configSYSTEM_CALL_STACK_SIZE
+    #error "configSYSTEM_CALL_STACK_SIZE must be defined: the size, in words, of each task's kernel stack."
+#endif
+
+#define portUSING_MPU_WRAPPERS         1
+#define portPRIVILEGE_BIT              ( ( UBaseType_t ) 0x80000000UL )
+
+#define portTASK_IS_PRIVILEGED_FLAG    ( 1UL << 0UL )
+
+typedef struct MPU_SETTINGS
+{
+    /* Must be the first member: read by the trap return path in portContext.h.
+     * Loaded into sscratch whenever the task returns to U-mode. */
+    StackType_t * pxKernelStackTop;
+    UBaseType_t uxTaskFlags;
+
+    /* Holds the trap frame (and later system call frames) of a U-mode task.
+     * No alignment attribute: raising the struct's alignment would pad the
+     * TCB and move xMPUSettings away from offset 8. */
+    StackType_t xKernelStack[ configSYSTEM_CALL_STACK_SIZE ];
+} xMPU_SETTINGS;
+
+extern BaseType_t xPortIsTaskPrivileged( void );
+#define portIS_TASK_PRIVILEGED()    xPortIsTaskPrivileged()
 /*-----------------------------------------------------------*/
 
 /* Architecture specifics. */
 #define portSTACK_GROWTH          ( -1 )
 #define portTICK_PERIOD_MS        ( ( TickType_t ) 1000 / configTICK_RATE_HZ )
-#ifdef __riscv_32e
-    #define portBYTE_ALIGNMENT    8     /* RV32E uses RISC-V EABI with reduced stack alignment requirements */
-#else
-    #define portBYTE_ALIGNMENT    16
-#endif
+#define portBYTE_ALIGNMENT        16
 /*-----------------------------------------------------------*/
 
 /* Scheduler utilities. */
@@ -187,27 +211,6 @@ extern size_t xCriticalNesting;
 #define portMEMORY_BARRIER()    __asm volatile ( "" ::: "memory" )
 /*-----------------------------------------------------------*/
 
-/* configCLINT_BASE_ADDRESS is a legacy definition that was replaced by the
- * configMTIME_BASE_ADDRESS and configMTIMECMP_BASE_ADDRESS definitions.  For
- * backward compatibility derive the newer definitions from the old if the old
- * definition is found. */
-#if defined( configCLINT_BASE_ADDRESS ) && !defined( configMTIME_BASE_ADDRESS ) && ( configCLINT_BASE_ADDRESS == 0 )
-
-/* Legacy case where configCLINT_BASE_ADDRESS was defined as 0 to indicate
- * there was no CLINT.  Equivalent now is to set the MTIME and MTIMECMP
- * addresses to 0. */
-    #define configMTIME_BASE_ADDRESS       ( 0 )
-    #define configMTIMECMP_BASE_ADDRESS    ( 0 )
-#elif defined( configCLINT_BASE_ADDRESS ) && !defined( configMTIME_BASE_ADDRESS )
-
-/* Legacy case where configCLINT_BASE_ADDRESS was set to the base address of
- * the CLINT.  Equivalent now is to derive the MTIME and MTIMECMP addresses
- * from the CLINT address. */
-    #define configMTIME_BASE_ADDRESS       ( ( configCLINT_BASE_ADDRESS ) + 0xBFF8UL )
-    #define configMTIMECMP_BASE_ADDRESS    ( ( configCLINT_BASE_ADDRESS ) + 0x4000UL )
-#elif !defined( configMTIME_BASE_ADDRESS ) || !defined( configMTIMECMP_BASE_ADDRESS )
-    #error "configMTIME_BASE_ADDRESS and configMTIMECMP_BASE_ADDRESS must be defined in FreeRTOSConfig.h.  Set them to zero if there is no MTIME (machine time) clock.  See www.FreeRTOS.org/Using-FreeRTOS-on-RISC-V.html"
-#endif /* if defined( configCLINT_BASE_ADDRESS ) && !defined( configMTIME_BASE_ADDRESS ) && ( configCLINT_BASE_ADDRESS == 0 ) */
 
 /* *INDENT-OFF* */
 #ifdef __cplusplus

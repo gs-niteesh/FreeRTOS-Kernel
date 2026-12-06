@@ -32,13 +32,22 @@
  * The kernel runs in S-mode on top of the minimal M-mode shim in portMShim.S.
  *----------------------------------------------------------*/
 
+/* Defining MPU_WRAPPERS_INCLUDED_FROM_API_FILE prevents task.h from redefining
+ * all the API functions to use the MPU wrappers. */
+#define MPU_WRAPPERS_INCLUDED_FROM_API_FILE
+
 /* Scheduler includes. */
 #include "FreeRTOS.h"
 #include "task.h"
-#include "portmacro.h"
+
+#undef MPU_WRAPPERS_INCLUDED_FROM_API_FILE
 
 /* Standard includes. */
 #include "string.h"
+
+#if ( configENABLE_ACCESS_CONTROL_LIST == 1 )
+    #error "configENABLE_ACCESS_CONTROL_LIST is not supported yet by the RISC-V_SV39 port."
+#endif
 
 #ifndef configMTIME_BASE_ADDRESS
     #error "configMTIME_BASE_ADDRESS must be defined in FreeRTOSConfig.h."
@@ -90,8 +99,12 @@ const size_t uxTimerIncrementsForOneTick = ( size_t ) ( ( configCPU_CLOCK_HZ ) /
 size_t xCriticalNesting = ( size_t ) 0xaaaaaaaa;
 size_t * pxCriticalNesting = &xCriticalNesting;
 
-/* Used to catch tasks that attempt to return from their implementing function. */
-size_t xTaskReturnAddress = ( size_t ) portTASK_RETURN_ADDRESS;
+static BaseType_t xSchedulerRunning PRIVILEGED_DATA = pdFALSE;
+
+/* portTCB_KERNEL_STACK_TOP_OFFSET relies on xMPUSettings directly following
+ * the pointer-sized pxTopOfStack, i.e. on xMPU_SETTINGS needing no padding. */
+_Static_assert( _Alignof( xMPU_SETTINGS ) <= sizeof( StackType_t * ), "xMPU_SETTINGS alignment pads the TCB" );
+_Static_assert( portTCB_KERNEL_STACK_TOP_OFFSET == sizeof( StackType_t * ), "portTCB_KERNEL_STACK_TOP_OFFSET mismatch" );
 
 /*-----------------------------------------------------------*/
 
@@ -115,6 +128,111 @@ void vPortSetupTimerInterrupt( void )
 }
 /*-----------------------------------------------------------*/
 
+/*
+ * The initial frame is an ordinary trap frame (see portArch.h).  A privileged
+ * task keeps its frame on its own stack and runs in S-mode.  An unprivileged
+ * task's frame goes on its kernel stack, as if it had trapped from U-mode with
+ * sp at the top of its stack.
+ */
+StackType_t * pxPortInitialiseStack( StackType_t * pxTopOfStack,
+                                     TaskFunction_t pxCode,
+                                     void * pvParameters,
+                                     BaseType_t xRunPrivileged,
+                                     xMPU_SETTINGS * xMPUSettings ) /* PRIVILEGED_FUNCTION */
+{
+    StackType_t * pxFrame;
+    StackType_t uxStatus, uxGlobalPointer;
+    size_t i;
+
+    __asm volatile ( "csrr %0, sstatus" : "=r" ( uxStatus ) );
+    __asm volatile ( "mv %0, gp" : "=r" ( uxGlobalPointer ) );
+
+    uxStatus &= ~( ( StackType_t ) ( portSSTATUS_SIE | portSSTATUS_SPP ) );
+    uxStatus |= portSSTATUS_SPIE;
+
+    if( xRunPrivileged == pdTRUE )
+    {
+        xMPUSettings->uxTaskFlags |= portTASK_IS_PRIVILEGED_FLAG;
+        uxStatus |= portSSTATUS_SPP;
+        pxFrame = pxTopOfStack - portFRAME_WORDS;
+    }
+    else
+    {
+        xMPUSettings->uxTaskFlags &= ~portTASK_IS_PRIVILEGED_FLAG;
+        pxFrame = xMPUSettings->pxKernelStackTop - portFRAME_WORDS;
+    }
+
+    #if ( configENABLE_FPU == 1 )
+        uxStatus = ( uxStatus & ~( ( StackType_t ) 0x6000 ) ) | 0x4000; /* FS = Clean. */
+    #endif
+
+    for( i = 0; i < portFRAME_WORDS; i++ )
+    {
+        pxFrame[ i ] = 0;
+    }
+
+    pxFrame[ portFRAME_EPC ] = ( StackType_t ) pxCode;
+    pxFrame[ portFRAME_STATUS ] = uxStatus;
+    pxFrame[ portFRAME_X( 1 ) ] = ( StackType_t ) portTASK_RETURN_ADDRESS;
+    pxFrame[ portFRAME_X( 2 ) ] = ( StackType_t ) pxTopOfStack;
+    pxFrame[ portFRAME_X( 3 ) ] = uxGlobalPointer;
+    pxFrame[ portFRAME_X( 10 ) ] = ( StackType_t ) pvParameters;
+    pxFrame[ portFRAME_CRITICAL_NESTING ] = 0;
+
+    return pxFrame;
+}
+/*-----------------------------------------------------------*/
+
+void vPortStoreTaskMPUSettings( xMPU_SETTINGS * xMPUSettings,
+                                const struct xMEMORY_REGION * const xRegions,
+                                StackType_t * pxBottomOfStack,
+                                configSTACK_DEPTH_TYPE uxStackDepth ) /* PRIVILEGED_FUNCTION */
+{
+    ( void ) xRegions;
+    ( void ) uxStackDepth;
+
+    /* pxBottomOfStack is NULL when called from vTaskAllocateMPURegions(). */
+    if( pxBottomOfStack != NULL )
+    {
+        xMPUSettings->pxKernelStackTop = ( StackType_t * ) ( ( ( portPOINTER_SIZE_TYPE ) &( xMPUSettings->xKernelStack[ configSYSTEM_CALL_STACK_SIZE ] ) ) &
+                                                             ~( ( portPOINTER_SIZE_TYPE ) portBYTE_ALIGNMENT_MASK ) );
+    }
+
+    /* TODO (step 4): record xRegions and build the task's page table. */
+}
+/*-----------------------------------------------------------*/
+
+BaseType_t xPortIsTaskPrivileged( void ) /* PRIVILEGED_FUNCTION */
+{
+    const xMPU_SETTINGS * xTaskMpuSettings = xTaskGetMPUSettings( NULL );
+
+    return ( ( xTaskMpuSettings->uxTaskFlags & portTASK_IS_PRIVILEGED_FLAG ) != 0 ) ? pdTRUE : pdFALSE;
+}
+/*-----------------------------------------------------------*/
+
+BaseType_t xPortIsAuthorizedToAccessBuffer( const void * pvBuffer,
+                                            size_t xBufferLength,
+                                            uint32_t ulAccessRequested ) /* PRIVILEGED_FUNCTION */
+{
+    ( void ) pvBuffer;
+    ( void ) xBufferLength;
+    ( void ) ulAccessRequested;
+
+    /* TODO (step 4): check the buffer against the task's regions. */
+    return ( ( xSchedulerRunning == pdFALSE ) || ( xPortIsTaskPrivileged() == pdTRUE ) ) ? pdTRUE : pdFALSE;
+}
+/*-----------------------------------------------------------*/
+
+BaseType_t xPortIsAuthorizedToAccessKernelObject( int32_t lInternalIndexOfKernelObject ) /* PRIVILEGED_FUNCTION */
+{
+    ( void ) lInternalIndexOfKernelObject;
+
+    /* Without configENABLE_ACCESS_CONTROL_LIST every task may use every
+     * kernel object.  Access control lists come with system calls (step 5). */
+    return pdTRUE;
+}
+/*-----------------------------------------------------------*/
+
 BaseType_t xPortStartScheduler( void )
 {
     extern void xPortStartFirstTask( void );
@@ -135,6 +253,9 @@ BaseType_t xPortStartScheduler( void )
     #endif /* configASSERT_DEFINED */
 
     vPortSetupTimerInterrupt();
+
+    __asm volatile ( "csrw sscratch, zero" );
+    xSchedulerRunning = pdTRUE;
 
     /* S external interrupts are not handled yet. */
     __asm volatile ( "csrs sie, %0" ::"r" ( portSIP_STIP | portSIP_SSIP ) );

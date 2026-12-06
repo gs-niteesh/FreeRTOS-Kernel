@@ -26,11 +26,22 @@
  *
  */
 
-/* GCC/RISC-V frame layout, S-mode CSRs.  FS/VS have the same bit positions
- * in sstatus as in mstatus. */
+/*
+ * S-mode context save/restore.
+ *
+ * sscratch is 0 while the hart runs in S-mode and holds the current task's
+ * kernel stack top while it runs in U-mode.  A trap from U-mode therefore
+ * switches to the kernel stack before anything is stored, so a U-mode sp is
+ * never written through.  A trap from S-mode stays on the current stack.
+ * pxTopOfStack always points at the frame, wherever it was saved.
+ *
+ * FS/VS sit at the same bit positions in sstatus as in mstatus.
+ */
 
 #ifndef PORTCONTEXT_H
 #define PORTCONTEXT_H
+
+#include "portArch.h"
 
 #ifndef configENABLE_FPU
     #define configENABLE_FPU 0
@@ -40,32 +51,15 @@
     #define configENABLE_VPU 0
 #endif
 
-#if __riscv_xlen == 64
-    #define portWORD_SIZE    8
-    #define store_x          sd
-    #define load_x           ld
-#elif __riscv_xlen == 32
-    #define store_x          sw
-    #define load_x           lw
-    #define portWORD_SIZE    4
-#else
-    #error Assembler did not define __riscv_xlen
+#if __riscv_xlen != 64
+    #error "The RISC-V_SV39 port requires RV64."
 #endif
 
-#include "freertos_risc_v_chip_specific_extensions.h"
-
-/* Only the standard core registers are stored by default.  Any additional
- * registers must be saved by the portasmSAVE_ADDITIONAL_REGISTERS and
- * portasmRESTORE_ADDITIONAL_REGISTERS macros - which can be defined in a chip
- * specific version of freertos_risc_v_chip_specific_extensions.h.  See the
- * notes at the top of portASM.S file. */
-#ifdef __riscv_32e
-    #define portCONTEXT_SIZE               ( 15 * portWORD_SIZE )
-    #define portCRITICAL_NESTING_OFFSET    14
-#else
-    #define portCONTEXT_SIZE               ( 31 * portWORD_SIZE )
-    #define portCRITICAL_NESTING_OFFSET    30
-#endif
+#define portWORD_SIZE                  8
+#define store_x                        sd
+#define load_x                         ld
+#define portCONTEXT_SIZE               ( portFRAME_WORDS * portWORD_SIZE )
+#define portCRITICAL_NESTING_OFFSET    portFRAME_CRITICAL_NESTING
 
 #if ( configENABLE_FPU == 1 )
     /* Bit [14:13] in the sstatus encode the status of FPU state which is one of
@@ -274,50 +268,65 @@ add sp, sp, -( 2 * portWORD_SIZE )
 /*-----------------------------------------------------------*/
 
    .macro portcontextSAVE_CONTEXT_INTERNAL
+csrrw sp, sscratch, sp
+bnez sp, 1f
+csrrw sp, sscratch, sp
+1:
 addi sp, sp, -portCONTEXT_SIZE
-store_x x1,  2  * portWORD_SIZE( sp )
-store_x x5,  3  * portWORD_SIZE( sp )
-store_x x6,  4  * portWORD_SIZE( sp )
-store_x x7,  5  * portWORD_SIZE( sp )
-store_x x8,  6  * portWORD_SIZE( sp )
-store_x x9,  7  * portWORD_SIZE( sp )
-store_x x10, 8  * portWORD_SIZE( sp )
-store_x x11, 9  * portWORD_SIZE( sp )
-store_x x12, 10 * portWORD_SIZE( sp )
-store_x x13, 11 * portWORD_SIZE( sp )
-store_x x14, 12 * portWORD_SIZE( sp )
-store_x x15, 13 * portWORD_SIZE( sp )
-#ifndef __riscv_32e
-    store_x x16, 14 * portWORD_SIZE( sp )
-    store_x x17, 15 * portWORD_SIZE( sp )
-    store_x x18, 16 * portWORD_SIZE( sp )
-    store_x x19, 17 * portWORD_SIZE( sp )
-    store_x x20, 18 * portWORD_SIZE( sp )
-    store_x x21, 19 * portWORD_SIZE( sp )
-    store_x x22, 20 * portWORD_SIZE( sp )
-    store_x x23, 21 * portWORD_SIZE( sp )
-    store_x x24, 22 * portWORD_SIZE( sp )
-    store_x x25, 23 * portWORD_SIZE( sp )
-    store_x x26, 24 * portWORD_SIZE( sp )
-    store_x x27, 25 * portWORD_SIZE( sp )
-    store_x x28, 26 * portWORD_SIZE( sp )
-    store_x x29, 27 * portWORD_SIZE( sp )
-    store_x x30, 28 * portWORD_SIZE( sp )
-    store_x x31, 29 * portWORD_SIZE( sp )
-#endif /* ifndef __riscv_32e */
+store_x x1, portFRAME_X( 1 ) * portWORD_SIZE( sp )
+store_x x3, portFRAME_X( 3 ) * portWORD_SIZE( sp )
+store_x x4, portFRAME_X( 4 ) * portWORD_SIZE( sp )
+store_x x5, portFRAME_X( 5 ) * portWORD_SIZE( sp )
+store_x x6, portFRAME_X( 6 ) * portWORD_SIZE( sp )
+store_x x7, portFRAME_X( 7 ) * portWORD_SIZE( sp )
+store_x x8, portFRAME_X( 8 ) * portWORD_SIZE( sp )
+store_x x9, portFRAME_X( 9 ) * portWORD_SIZE( sp )
+store_x x10, portFRAME_X( 10 ) * portWORD_SIZE( sp )
+store_x x11, portFRAME_X( 11 ) * portWORD_SIZE( sp )
+store_x x12, portFRAME_X( 12 ) * portWORD_SIZE( sp )
+store_x x13, portFRAME_X( 13 ) * portWORD_SIZE( sp )
+store_x x14, portFRAME_X( 14 ) * portWORD_SIZE( sp )
+store_x x15, portFRAME_X( 15 ) * portWORD_SIZE( sp )
+store_x x16, portFRAME_X( 16 ) * portWORD_SIZE( sp )
+store_x x17, portFRAME_X( 17 ) * portWORD_SIZE( sp )
+store_x x18, portFRAME_X( 18 ) * portWORD_SIZE( sp )
+store_x x19, portFRAME_X( 19 ) * portWORD_SIZE( sp )
+store_x x20, portFRAME_X( 20 ) * portWORD_SIZE( sp )
+store_x x21, portFRAME_X( 21 ) * portWORD_SIZE( sp )
+store_x x22, portFRAME_X( 22 ) * portWORD_SIZE( sp )
+store_x x23, portFRAME_X( 23 ) * portWORD_SIZE( sp )
+store_x x24, portFRAME_X( 24 ) * portWORD_SIZE( sp )
+store_x x25, portFRAME_X( 25 ) * portWORD_SIZE( sp )
+store_x x26, portFRAME_X( 26 ) * portWORD_SIZE( sp )
+store_x x27, portFRAME_X( 27 ) * portWORD_SIZE( sp )
+store_x x28, portFRAME_X( 28 ) * portWORD_SIZE( sp )
+store_x x29, portFRAME_X( 29 ) * portWORD_SIZE( sp )
+store_x x30, portFRAME_X( 30 ) * portWORD_SIZE( sp )
+store_x x31, portFRAME_X( 31 ) * portWORD_SIZE( sp )
 
-load_x t0, xCriticalNesting                                   /* Load the value of xCriticalNesting into t0. */
-store_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Store the critical nesting value to the stack. */
+csrrw t0, sscratch, zero                /* t0 = U-mode sp, or 0 if from S-mode. */
+bnez t0, 2f
+addi t0, sp, portCONTEXT_SIZE
+2:
+store_x t0, portFRAME_X( 2 ) * portWORD_SIZE( sp )
+
+.option push
+.option norelax
+la gp, __global_pointer$                /* U-mode may have changed gp. */
+.option pop
+
+load_x t0, xCriticalNesting
+store_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp )
 
 #if( configENABLE_FPU == 1 )
     csrr t0, sstatus
     srl t1, t0, MSTATUS_FS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 1f /* If FPU status is not dirty, do not save FPU registers. */
+    bne t1, t2, 3f /* If FPU status is not dirty, do not save FPU registers. */
 
     portcontexSAVE_FPU_CONTEXT
-1:
+3:
 #endif
 
 #if( configENABLE_VPU == 1 )
@@ -325,30 +334,28 @@ store_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Store the criti
     srl t1, t0, MSTATUS_VS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 2f /* If VPU status is not dirty, do not save VPU registers. */
+    bne t1, t2, 4f /* If VPU status is not dirty, do not save VPU registers. */
 
     portcontexSAVE_VPU_CONTEXT
-2:
+4:
 #endif
 
 csrr t0, sstatus
-store_x t0, 1 * portWORD_SIZE( sp )
-
-portasmSAVE_ADDITIONAL_REGISTERS /* Defined in freertos_risc_v_chip_specific_extensions.h to save any registers unique to the RISC-V implementation. */
+store_x t0, portFRAME_STATUS * portWORD_SIZE( sp )
 
 #if( configENABLE_FPU == 1 )
     /* Mark the FPU as clean, if it was dirty and we saved FPU registers. */
     srl t1, t0, MSTATUS_FS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 3f
+    bne t1, t2, 5f
 
     li t1, ~MSTATUS_FS_MASK
     and t0, t0, t1
     li t1, MSTATUS_FS_CLEAN
     or t0, t0, t1
     csrw sstatus, t0
-3:
+5:
 #endif
 
 #if( configENABLE_VPU == 1 )
@@ -356,94 +363,96 @@ portasmSAVE_ADDITIONAL_REGISTERS /* Defined in freertos_risc_v_chip_specific_ext
     srl t1, t0, MSTATUS_VS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 4f
+    bne t1, t2, 6f
 
     li t1, ~MSTATUS_VS_MASK
     and t0, t0, t1
     li t1, MSTATUS_VS_CLEAN
     or t0, t0, t1
     csrw sstatus, t0
-4:
+6:
 #endif
 
-load_x t0, pxCurrentTCB          /* Load pxCurrentTCB. */
-store_x sp, 0 ( t0 )             /* Write sp to first TCB member. */
-
+load_x t0, pxCurrentTCB
+store_x sp, 0 ( t0 )
    .endm
 /*-----------------------------------------------------------*/
 
    .macro portcontextRESTORE_CONTEXT
-load_x t1, pxCurrentTCB /* Load pxCurrentTCB. */
-load_x sp, 0 ( t1 )     /* Read sp from first TCB member. */
+load_x t1, pxCurrentTCB
+load_x sp, 0 ( t1 )
 
-/* Load sepc with the address of the instruction in the task to run next. */
-load_x t0, 0 ( sp )
+load_x t0, portFRAME_EPC * portWORD_SIZE( sp )
 csrw sepc, t0
 
-/* Defined in freertos_risc_v_chip_specific_extensions.h to restore any registers unique to the RISC-V implementation. */
-portasmRESTORE_ADDITIONAL_REGISTERS
-
-/* Restore sstatus register. It is important to use t3 (and not t0) here as t3
- * is not clobbered by portcontextRESTORE_VPU_CONTEXT and
- * portcontextRESTORE_FPU_CONTEXT. */
-load_x t3, 1 * portWORD_SIZE( sp )
+/* t3 is not clobbered by the FPU/VPU restore macros. */
+load_x t3, portFRAME_STATUS * portWORD_SIZE( sp )
 csrw sstatus, t3
+
+andi t0, t3, portSSTATUS_SPP
+bnez t0, 7f
+load_x t0, portTCB_KERNEL_STACK_TOP_OFFSET( t1 )  /* Returning to U-mode. */
+csrw sscratch, t0
+j 8f
+7:
+csrw sscratch, zero
+8:
 
 #if( configENABLE_VPU == 1 )
     srl t1, t3, MSTATUS_VS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 5f /* If VPU status is not dirty, do not restore VPU registers. */
+    bne t1, t2, 9f /* If VPU status is not dirty, do not restore VPU registers. */
 
     portcontextRESTORE_VPU_CONTEXT
-5:
-#endif /* ifdef portasmSTORE_VPU_CONTEXT */
+9:
+#endif
 
 #if( configENABLE_FPU == 1 )
     srl t1, t3, MSTATUS_FS_OFFSET
     andi t1, t1, 3
     addi t2, x0, 3
-    bne t1, t2, 6f /* If FPU status is not dirty, do not restore FPU registers. */
+    bne t1, t2, 10f /* If FPU status is not dirty, do not restore FPU registers. */
 
     portcontextRESTORE_FPU_CONTEXT
-6:
-#endif /* ifdef portasmSTORE_FPU_CONTEXT */
+10:
+#endif
 
-load_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp ) /* Obtain xCriticalNesting value for this task from task's stack. */
-load_x t1, pxCriticalNesting                                 /* Load the address of xCriticalNesting into t1. */
-store_x t0, 0 ( t1 )                                         /* Restore the critical nesting value for this task. */
+load_x t0, portCRITICAL_NESTING_OFFSET * portWORD_SIZE( sp )
+load_x t1, pxCriticalNesting
+store_x t0, 0 ( t1 )
 
-load_x x1,  2  * portWORD_SIZE( sp )
-load_x x5,  3  * portWORD_SIZE( sp )
-load_x x6,  4  * portWORD_SIZE( sp )
-load_x x7,  5  * portWORD_SIZE( sp )
-load_x x8,  6  * portWORD_SIZE( sp )
-load_x x9,  7  * portWORD_SIZE( sp )
-load_x x10, 8  * portWORD_SIZE( sp )
-load_x x11, 9  * portWORD_SIZE( sp )
-load_x x12, 10 * portWORD_SIZE( sp )
-load_x x13, 11 * portWORD_SIZE( sp )
-load_x x14, 12 * portWORD_SIZE( sp )
-load_x x15, 13 * portWORD_SIZE( sp )
-#ifndef __riscv_32e
-    load_x x16, 14 * portWORD_SIZE( sp )
-    load_x x17, 15 * portWORD_SIZE( sp )
-    load_x x18, 16 * portWORD_SIZE( sp )
-    load_x x19, 17 * portWORD_SIZE( sp )
-    load_x x20, 18 * portWORD_SIZE( sp )
-    load_x x21, 19 * portWORD_SIZE( sp )
-    load_x x22, 20 * portWORD_SIZE( sp )
-    load_x x23, 21 * portWORD_SIZE( sp )
-    load_x x24, 22 * portWORD_SIZE( sp )
-    load_x x25, 23 * portWORD_SIZE( sp )
-    load_x x26, 24 * portWORD_SIZE( sp )
-    load_x x27, 25 * portWORD_SIZE( sp )
-    load_x x28, 26 * portWORD_SIZE( sp )
-    load_x x29, 27 * portWORD_SIZE( sp )
-    load_x x30, 28 * portWORD_SIZE( sp )
-    load_x x31, 29 * portWORD_SIZE( sp )
-#endif /* ifndef __riscv_32e */
-addi sp, sp, portCONTEXT_SIZE
+load_x  x1, portFRAME_X( 1 ) * portWORD_SIZE( sp )
+load_x  x3, portFRAME_X( 3 ) * portWORD_SIZE( sp )
+load_x  x4, portFRAME_X( 4 ) * portWORD_SIZE( sp )
+load_x  x5, portFRAME_X( 5 ) * portWORD_SIZE( sp )
+load_x  x6, portFRAME_X( 6 ) * portWORD_SIZE( sp )
+load_x  x7, portFRAME_X( 7 ) * portWORD_SIZE( sp )
+load_x  x8, portFRAME_X( 8 ) * portWORD_SIZE( sp )
+load_x  x9, portFRAME_X( 9 ) * portWORD_SIZE( sp )
+load_x  x10, portFRAME_X( 10 ) * portWORD_SIZE( sp )
+load_x  x11, portFRAME_X( 11 ) * portWORD_SIZE( sp )
+load_x  x12, portFRAME_X( 12 ) * portWORD_SIZE( sp )
+load_x  x13, portFRAME_X( 13 ) * portWORD_SIZE( sp )
+load_x  x14, portFRAME_X( 14 ) * portWORD_SIZE( sp )
+load_x  x15, portFRAME_X( 15 ) * portWORD_SIZE( sp )
+load_x  x16, portFRAME_X( 16 ) * portWORD_SIZE( sp )
+load_x  x17, portFRAME_X( 17 ) * portWORD_SIZE( sp )
+load_x  x18, portFRAME_X( 18 ) * portWORD_SIZE( sp )
+load_x  x19, portFRAME_X( 19 ) * portWORD_SIZE( sp )
+load_x  x20, portFRAME_X( 20 ) * portWORD_SIZE( sp )
+load_x  x21, portFRAME_X( 21 ) * portWORD_SIZE( sp )
+load_x  x22, portFRAME_X( 22 ) * portWORD_SIZE( sp )
+load_x  x23, portFRAME_X( 23 ) * portWORD_SIZE( sp )
+load_x  x24, portFRAME_X( 24 ) * portWORD_SIZE( sp )
+load_x  x25, portFRAME_X( 25 ) * portWORD_SIZE( sp )
+load_x  x26, portFRAME_X( 26 ) * portWORD_SIZE( sp )
+load_x  x27, portFRAME_X( 27 ) * portWORD_SIZE( sp )
+load_x  x28, portFRAME_X( 28 ) * portWORD_SIZE( sp )
+load_x  x29, portFRAME_X( 29 ) * portWORD_SIZE( sp )
+load_x  x30, portFRAME_X( 30 ) * portWORD_SIZE( sp )
+load_x  x31, portFRAME_X( 31 ) * portWORD_SIZE( sp )
+load_x  x2, portFRAME_X( 2 ) * portWORD_SIZE( sp )
 
 sret
    .endm

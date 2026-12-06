@@ -29,14 +29,14 @@
 /*
  * Minimal M-mode shim for the RISC-V_SV39 port.  Assumes no Sstc and a PLIC
  * without an S-mode context, so the M timer interrupt is forwarded to S-mode
- * as STIP and re-armed via the SET_TIMER ecall (see portShim.h).  PMP allows
+ * as STIP and re-armed via the SET_TIMER ecall (see portArch.h).  PMP allows
  * all S/U accesses: the MMU alone provides protection.
  *
  * Preserves every S-mode register; uses a small save area in mscratch and no
  * stack.
  */
 
-#include "portShim.h"
+#include "portArch.h"
 
 #if __riscv_xlen != 64
     #error "The RISC-V_SV39 port requires RV64."

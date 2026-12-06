@@ -27,7 +27,8 @@
  */
 
 /*
- * Shared by the S-mode port and the M-mode shim; must stay assembly safe.
+ * Shared by the port's C and assembly code and the M-mode shim; must stay
+ * assembly safe.
  *
  * ecall ABI: a7 = service, a0 = argument.
  *   SET_TIMER : S -> M only.  mtimecmp = a0, clears STIP (S cannot).
@@ -36,8 +37,8 @@
  * Service numbers are above the MPU syscall numbers (0..NUM_SYSTEM_CALLS-1).
  */
 
-#ifndef PORT_SHIM_H
-#define PORT_SHIM_H
+#ifndef PORT_ARCH_H
+#define PORT_ARCH_H
 
 #define portECALL_SHIM_SET_TIMER    0x100
 #define portECALL_YIELD             0x101
@@ -55,4 +56,21 @@
 #define portSCAUSE_STI              5
 #define portSCAUSE_SEI              9
 
-#endif /* PORT_SHIM_H */
+#define portSCAUSE_ECALL_U          8
+
+/*
+ * Trap frame, in words.  xN lives at word N + 1, so the frame also holds the
+ * interrupted sp, gp and tp: U-mode values cannot be trusted or reused by the
+ * kernel.  34 words keeps the frame a multiple of 16 bytes.
+ */
+#define portFRAME_EPC               0
+#define portFRAME_STATUS            1
+#define portFRAME_X( n )            ( ( n ) + 1 )
+#define portFRAME_CRITICAL_NESTING  33
+#define portFRAME_WORDS             34
+
+/* Offset of xMPUSettings.pxKernelStackTop in the TCB: xMPUSettings is the
+ * second TCB member (after pxTopOfStack) and pxKernelStackTop its first. */
+#define portTCB_KERNEL_STACK_TOP_OFFSET    8
+
+#endif /* PORT_ARCH_H */
