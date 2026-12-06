@@ -92,12 +92,34 @@ typedef portUBASE_TYPE   TickType_t;
 
 #define portTASK_IS_PRIVILEGED_FLAG    ( 1UL << 0UL )
 
+/* MemoryRegion_t.ulParameters for xTaskCreateRestricted().  Regions (and the
+ * task's stack) must be 4 KiB aligned and a multiple of 4 KiB long. */
+#define portMPU_REGION_READ_ONLY       ( 0x2UL )
+#define portMPU_REGION_READ_WRITE      ( 0x6UL )
+#define portMPU_REGION_EXECUTE         ( 0x8UL )
+
+/* Page tables have no region limit; this only sizes TaskParameters_t. */
+#ifndef configNUM_CONFIGURABLE_REGIONS
+    #define configNUM_CONFIGURABLE_REGIONS    4
+#endif
+#define portNUM_CONFIGURABLE_REGIONS   configNUM_CONFIGURABLE_REGIONS
+
+struct xMEMORY_REGION;
+
 typedef struct MPU_SETTINGS
 {
-    /* Must be the first member: read by the trap return path in portContext.h.
-     * Loaded into sscratch whenever the task returns to U-mode. */
+    /* pxKernelStackTop and ullSatp are read by the trap return path at fixed
+     * offsets (portArch.h): loaded into sscratch and satp whenever the task
+     * returns to U-mode. */
     StackType_t * pxKernelStackTop;
+    uint64_t ullSatp;
     UBaseType_t uxTaskFlags;
+
+    /* Only valid between vPortStoreTaskMPUSettings() and
+     * pxPortInitialiseStack() during task creation. */
+    StackType_t * pxStackStart;
+    size_t uxStackBytes;
+    const struct xMEMORY_REGION * pxRegions;
 
     /* Holds the trap frame (and later system call frames) of a U-mode task.
      * No alignment attribute: raising the struct's alignment would pad the
@@ -107,6 +129,13 @@ typedef struct MPU_SETTINGS
 
 extern BaseType_t xPortIsTaskPrivileged( void );
 #define portIS_TASK_PRIVILEGED()    xPortIsTaskPrivileged()
+
+/* Called, in the context of the faulting task and in S-mode, when an
+ * unprivileged task takes an exception.  The task is deleted on return.
+ * Weak; the default does nothing. */
+void vApplicationUserTaskFaultHook( uint64_t ullScause,
+                                    uint64_t ullSepc,
+                                    uint64_t ullStval );
 /*-----------------------------------------------------------*/
 
 /* Architecture specifics. */

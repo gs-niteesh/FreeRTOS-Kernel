@@ -45,6 +45,7 @@
 
 /* Standard includes. */
 #include "string.h"
+#include <stddef.h>
 
 #if ( configENABLE_ACCESS_CONTROL_LIST == 1 )
     #error "configENABLE_ACCESS_CONTROL_LIST is not supported yet by the RISC-V_SV39 port."
@@ -105,7 +106,12 @@ static BaseType_t xSchedulerRunning PRIVILEGED_DATA = pdFALSE;
 /* portTCB_KERNEL_STACK_TOP_OFFSET relies on xMPUSettings directly following
  * the pointer-sized pxTopOfStack, i.e. on xMPU_SETTINGS needing no padding. */
 _Static_assert( _Alignof( xMPU_SETTINGS ) <= sizeof( StackType_t * ), "xMPU_SETTINGS alignment pads the TCB" );
-_Static_assert( portTCB_KERNEL_STACK_TOP_OFFSET == sizeof( StackType_t * ), "portTCB_KERNEL_STACK_TOP_OFFSET mismatch" );
+_Static_assert( portTCB_KERNEL_STACK_TOP_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, pxKernelStackTop ), "portTCB_KERNEL_STACK_TOP_OFFSET mismatch" );
+_Static_assert( portTCB_SATP_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, ullSatp ), "portTCB_SATP_OFFSET mismatch" );
+
+#if ( INCLUDE_vTaskDelete != 1 )
+    #error "The RISC-V_SV39 port deletes faulting unprivileged tasks: set INCLUDE_vTaskDelete to 1."
+#endif
 
 /*-----------------------------------------------------------*/
 
@@ -160,8 +166,11 @@ StackType_t * pxPortInitialiseStack( StackType_t * pxTopOfStack,
     else
     {
         xMPUSettings->uxTaskFlags &= ~portTASK_IS_PRIVILEGED_FLAG;
+        xMPUSettings->ullSatp = ullPortCreateTaskRoot( xMPUSettings );
         pxFrame = xMPUSettings->pxKernelStackTop - portFRAME_WORDS;
     }
+
+    xMPUSettings->pxRegions = NULL;
 
     #if ( configENABLE_FPU == 1 )
         uxStatus = ( uxStatus & ~( ( StackType_t ) 0x6000 ) ) | 0x4000; /* FS = Clean. */
@@ -189,17 +198,18 @@ void vPortStoreTaskMPUSettings( xMPU_SETTINGS * xMPUSettings,
                                 StackType_t * pxBottomOfStack,
                                 configSTACK_DEPTH_TYPE uxStackDepth ) /* PRIVILEGED_FUNCTION */
 {
-    ( void ) xRegions;
-    ( void ) uxStackDepth;
+    /* Mappings are fixed at creation: vTaskAllocateMPURegions(), which passes
+     * a NULL stack, is not supported. */
+    configASSERT( pxBottomOfStack != NULL );
 
-    /* pxBottomOfStack is NULL when called from vTaskAllocateMPURegions(). */
-    if( pxBottomOfStack != NULL )
-    {
-        xMPUSettings->pxKernelStackTop = ( StackType_t * ) ( ( ( portPOINTER_SIZE_TYPE ) &( xMPUSettings->xKernelStack[ configSYSTEM_CALL_STACK_SIZE ] ) ) &
-                                                             ~( ( portPOINTER_SIZE_TYPE ) portBYTE_ALIGNMENT_MASK ) );
-    }
+    xMPUSettings->pxKernelStackTop = ( StackType_t * ) ( ( ( portPOINTER_SIZE_TYPE ) &( xMPUSettings->xKernelStack[ configSYSTEM_CALL_STACK_SIZE ] ) ) &
+                                                         ~( ( portPOINTER_SIZE_TYPE ) portBYTE_ALIGNMENT_MASK ) );
 
-    /* TODO (step 4): record xRegions and build the task's page table. */
+    /* Consumed by pxPortInitialiseStack(), which knows whether the task is
+     * privileged and so whether it needs its own page table. */
+    xMPUSettings->pxStackStart = pxBottomOfStack;
+    xMPUSettings->uxStackBytes = ( size_t ) uxStackDepth * sizeof( StackType_t );
+    xMPUSettings->pxRegions = xRegions;
 }
 /*-----------------------------------------------------------*/
 
@@ -215,12 +225,87 @@ BaseType_t xPortIsAuthorizedToAccessBuffer( const void * pvBuffer,
                                             size_t xBufferLength,
                                             uint32_t ulAccessRequested ) /* PRIVILEGED_FUNCTION */
 {
-    ( void ) pvBuffer;
-    ( void ) xBufferLength;
-    ( void ) ulAccessRequested;
+    uint64_t ullPermissions = 0;
 
-    /* TODO (step 4): check the buffer against the task's regions. */
-    return ( ( xSchedulerRunning == pdFALSE ) || ( xPortIsTaskPrivileged() == pdTRUE ) ) ? pdTRUE : pdFALSE;
+    if( ( xSchedulerRunning == pdFALSE ) || ( xPortIsTaskPrivileged() == pdTRUE ) )
+    {
+        return pdTRUE;
+    }
+
+    if( ( ulAccessRequested & tskMPU_READ_PERMISSION ) != 0 )
+    {
+        ullPermissions |= portPTE_R;
+    }
+
+    if( ( ulAccessRequested & tskMPU_WRITE_PERMISSION ) != 0 )
+    {
+        ullPermissions |= portPTE_W;
+    }
+
+    return xPortIsUserAccessible( xTaskGetMPUSettings( NULL )->ullSatp, ( uintptr_t ) pvBuffer, xBufferLength, ullPermissions );
+}
+/*-----------------------------------------------------------*/
+
+void vApplicationUserTaskFaultHook( uint64_t ullScause,
+                                    uint64_t ullSepc,
+                                    uint64_t ullStval ) __attribute__( ( weak ) );
+
+void vApplicationUserTaskFaultHook( uint64_t ullScause,
+                                    uint64_t ullSepc,
+                                    uint64_t ullStval )
+{
+    ( void ) ullScause;
+    ( void ) ullSepc;
+    ( void ) ullStval;
+}
+/*-----------------------------------------------------------*/
+
+static void prvUserTaskFaultExit( uint64_t ullScause,
+                                  uint64_t ullSepc,
+                                  uint64_t ullStval ) PRIVILEGED_FUNCTION;
+
+static void prvUserTaskFaultExit( uint64_t ullScause,
+                                  uint64_t ullSepc,
+                                  uint64_t ullStval )
+{
+    vApplicationUserTaskFaultHook( ullScause, ullSepc, ullStval );
+    vTaskDelete( NULL );
+
+    for( ; ; )
+    {
+    }
+}
+/*-----------------------------------------------------------*/
+
+/*
+ * Called from the trap handler for any exception taken in U-mode (other than
+ * a yield).  Kernel APIs cannot be used from trap context, so the frame is
+ * rewritten instead: the task resumes in S-mode, on its now empty kernel
+ * stack, in prvUserTaskFaultExit(), which deletes it.
+ */
+void vPortHandleUserException( StackType_t * pxFrame,
+                               uint64_t ullScause,
+                               uint64_t ullSepc,
+                               uint64_t ullStval ) PRIVILEGED_FUNCTION;
+
+void vPortHandleUserException( StackType_t * pxFrame,
+                               uint64_t ullScause,
+                               uint64_t ullSepc,
+                               uint64_t ullStval )
+{
+    StackType_t uxGlobalPointer;
+
+    __asm volatile ( "mv %0, gp" : "=r" ( uxGlobalPointer ) );
+
+    pxFrame[ portFRAME_EPC ] = ( StackType_t ) prvUserTaskFaultExit;
+    pxFrame[ portFRAME_STATUS ] = ( pxFrame[ portFRAME_STATUS ] & ~( ( StackType_t ) portSSTATUS_SIE ) ) | portSSTATUS_SPP | portSSTATUS_SPIE;
+    pxFrame[ portFRAME_X( 1 ) ] = 0;
+    pxFrame[ portFRAME_X( 2 ) ] = ( StackType_t ) xTaskGetMPUSettings( NULL )->pxKernelStackTop;
+    pxFrame[ portFRAME_X( 3 ) ] = uxGlobalPointer;
+    pxFrame[ portFRAME_X( 10 ) ] = ullScause;
+    pxFrame[ portFRAME_X( 11 ) ] = ullSepc;
+    pxFrame[ portFRAME_X( 12 ) ] = ullStval;
+    pxFrame[ portFRAME_CRITICAL_NESTING ] = 0;
 }
 /*-----------------------------------------------------------*/
 

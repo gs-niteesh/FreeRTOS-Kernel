@@ -30,7 +30,11 @@
  * Sv39 page tables for the RISC-V_SV39 port.  Single address space:
  * virtual == physical everywhere.  Only 4 KiB leaves are used and only the
  * pages that are actually needed are mapped.  Page-table pages come from a
- * static pool (configPAGE_TABLE_POOL_SIZE pages) and are never freed.
+ * static pool (configPAGE_TABLE_POOL_SIZE pages) and are never freed, not even
+ * when a task is deleted.
+ *
+ * S-mode always runs on the kernel root, which maps everything with U=0.  An
+ * unprivileged task's root is only live while that task runs in U-mode.
  */
 
 #ifndef PORT_MMU_H
@@ -60,8 +64,21 @@ typedef struct PortDeviceRegion
     size_t uxSize;
 } PortDeviceRegion_t;
 
-/* Builds the kernel identity map and turns on Sv39.  Called once, from
- * xPortStartScheduler(). */
+/* satp value of the kernel root; read by the trap entry path. */
+extern uint64_t ullPortKernelSatp;
+
+/* Turns on Sv39 with the kernel root.  Called once, from xPortStartScheduler(). */
 void vPortEnableKernelMMU( void );
+
+/* Root for an unprivileged task: the kernel map plus the shared user code and
+ * rodata, the task's stack and its regions with U=1.  Returns the satp value. */
+uint64_t ullPortCreateTaskRoot( const xMPU_SETTINGS * xMPUSettings );
+
+/* pdTRUE if every page of the buffer is mapped U=1 in the given root with at
+ * least the PTE permissions in ullPermissions. */
+BaseType_t xPortIsUserAccessible( uint64_t ullSatp,
+                                  uintptr_t uxStart,
+                                  size_t uxLength,
+                                  uint64_t ullPermissions );
 
 #endif /* PORT_MMU_H */

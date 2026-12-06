@@ -41,6 +41,7 @@
 .extern xTaskIncrementTick
 .extern pullNextTime
 .extern uxTimerIncrementsForOneTick
+.extern vPortHandleUserException
 
 .weak freertos_risc_v_application_exception_handler
 .weak freertos_risc_v_application_interrupt_handler
@@ -113,16 +114,28 @@ handle_yield:
     j processed_source
 
 handle_exception:
+    load_x t0, portFRAME_STATUS * portWORD_SIZE( s0 )
+    andi t0, t0, portSSTATUS_SPP
+    bnez t0, application_exception      /* From S-mode: a kernel bug. */
+
     /* ecall from S goes to the shim; only U-mode ecalls arrive here. */
     li t0, portSCAUSE_ECALL_U
-    bne a0, t0, application_exception
+    bne a0, t0, user_exception
     load_x t0, portFRAME_X( 17 ) * portWORD_SIZE( s0 )   /* Saved a7. */
     li t1, portECALL_YIELD
-    bne t0, t1, application_exception
+    bne t0, t1, user_exception
 
     addi a1, a1, 4
     store_x a1, portFRAME_EPC * portWORD_SIZE( s0 )
     call vTaskSwitchContext
+    j processed_source
+
+user_exception:
+    mv a3, a2
+    mv a2, a1
+    mv a1, a0
+    mv a0, s0
+    call vPortHandleUserException
     j processed_source
 
 application_exception:

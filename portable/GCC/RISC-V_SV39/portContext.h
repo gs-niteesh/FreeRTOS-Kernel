@@ -35,6 +35,11 @@
  * never written through.  A trap from S-mode stays on the current stack.
  * pxTopOfStack always points at the frame, wherever it was saved.
  *
+ * satp likewise holds the kernel root whenever the hart runs in S-mode and
+ * the task's own root only while it runs in U-mode.  Both roots map the
+ * kernel text and data used here, so the switch can happen mid-save/restore.
+ * No ASID yet, so each switch flushes the TLB.
+ *
  * FS/VS sit at the same bit positions in sstatus as in mstatus.
  */
 
@@ -119,6 +124,7 @@
 .extern xISRStackTop
 .extern xCriticalNesting
 .extern pxCriticalNesting
+.extern ullPortKernelSatp
 /*-----------------------------------------------------------*/
 
     .macro portcontexSAVE_FPU_CONTEXT
@@ -305,10 +311,16 @@ store_x x30, portFRAME_X( 30 ) * portWORD_SIZE( sp )
 store_x x31, portFRAME_X( 31 ) * portWORD_SIZE( sp )
 
 csrrw t0, sscratch, zero                /* t0 = U-mode sp, or 0 if from S-mode. */
-bnez t0, 2f
+bnez t0, 11f
 addi t0, sp, portCONTEXT_SIZE
-2:
 store_x t0, portFRAME_X( 2 ) * portWORD_SIZE( sp )
+j 12f
+11:
+store_x t0, portFRAME_X( 2 ) * portWORD_SIZE( sp )
+load_x t0, ullPortKernelSatp
+csrw satp, t0
+sfence.vma
+12:
 
 .option push
 .option norelax
@@ -393,6 +405,9 @@ andi t0, t3, portSSTATUS_SPP
 bnez t0, 7f
 load_x t0, portTCB_KERNEL_STACK_TOP_OFFSET( t1 )  /* Returning to U-mode. */
 csrw sscratch, t0
+load_x t0, portTCB_SATP_OFFSET( t1 )
+csrw satp, t0
+sfence.vma
 j 8f
 7:
 csrw sscratch, zero

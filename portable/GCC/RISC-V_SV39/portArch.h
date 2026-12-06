@@ -69,8 +69,9 @@
 #define portFRAME_CRITICAL_NESTING  33
 #define portFRAME_WORDS             34
 
-/* Offset of xMPUSettings.pxKernelStackTop in the TCB: xMPUSettings is the
- * second TCB member (after pxTopOfStack) and pxKernelStackTop its first. */
+/* Offsets of xMPUSettings.pxKernelStackTop and .ullSatp in the TCB:
+ * xMPUSettings is the second TCB member, after pxTopOfStack. */
 #define portTCB_KERNEL_STACK_TOP_OFFSET    8
+#define portTCB_SATP_OFFSET                16
 
 #endif /* PORT_ARCH_H */

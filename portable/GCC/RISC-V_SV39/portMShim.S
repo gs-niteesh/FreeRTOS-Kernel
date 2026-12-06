@@ -68,7 +68,7 @@ xMShimMtimecmpBase:
  * void vPortMShimBoot( void ( *pxSModeEntry )( void ), uintptr_t uxMtimecmpBase )
  * Called once .bss is cleared.  Continues in S-mode with the current sp/gp/tp.
  */
-.section .text.vPortMShimBoot
+.section privileged_functions, "ax"
 .balign 4
 vPortMShimBoot:
     la      t0, xMShimMtimecmpBase
@@ -106,7 +106,7 @@ vPortMShimBoot:
 
 /*-----------------------------------------------------------*/
 
-.section .text.xMShimTrapHandler
+.section privileged_functions, "ax"
 .balign 4
 xMShimTrapHandler:
     csrrw   t6, mscratch, t6
