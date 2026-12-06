@@ -73,5 +73,8 @@
  * xMPUSettings is the second TCB member, after pxTopOfStack. */
 #define portTCB_KERNEL_STACK_TOP_OFFSET    8
 #define portTCB_SATP_OFFSET                16
+#define portTCB_SYSTEM_CALL_SP_OFFSET      24
+#define portTCB_SYSTEM_CALL_RA_OFFSET      32
+#define portTCB_SYSTEM_CALL_PC_OFFSET      40
 
 #endif /* PORT_ARCH_H */

@@ -33,15 +33,19 @@
  */
 
 #include "portContext.h"
+#include "mpu_syscall_numbers.h"
 
 .global xPortStartFirstTask
 .global freertos_risc_v_trap_handler
+.global vPortSystemCallExit
 
 .extern vTaskSwitchContext
 .extern xTaskIncrementTick
 .extern pullNextTime
 .extern uxTimerIncrementsForOneTick
 .extern vPortHandleUserException
+.extern vPortSystemCallEnter
+.extern uxSystemCallImplementations
 
 .weak freertos_risc_v_application_exception_handler
 .weak freertos_risc_v_application_interrupt_handler
@@ -64,6 +68,49 @@
  * plain context restore - sret lands in U-mode or S-mode as the frame says. */
 xPortStartFirstTask:
     portcontextRESTORE_CONTEXT
+/*-----------------------------------------------------------*/
+
+/*
+ * A system call's Impl returns here, in S-mode, on the task's kernel stack,
+ * with the result in a0.  Go back to U-mode after the ecall, restoring the
+ * caller's sp and ra, and clear the other caller-saved registers so no kernel
+ * values leak.  Interrupts stay off from here to the sret.
+ */
+vPortSystemCallExit:
+    csrci sstatus, portSSTATUS_SIE
+    load_x t1, pxCurrentTCB
+
+    load_x t0, portTCB_SYSTEM_CALL_PC_OFFSET( t1 )
+    csrw sepc, t0
+    li t0, portSSTATUS_SPP
+    csrc sstatus, t0
+    li t0, portSSTATUS_SPIE
+    csrs sstatus, t0
+
+    load_x t0, portTCB_KERNEL_STACK_TOP_OFFSET( t1 )
+    csrw sscratch, t0
+    load_x t0, portTCB_SATP_OFFSET( t1 )
+    csrw satp, t0
+    sfence.vma
+
+    load_x ra, portTCB_SYSTEM_CALL_RA_OFFSET( t1 )
+    load_x sp, portTCB_SYSTEM_CALL_SP_OFFSET( t1 )
+
+    li t0, 0
+    li t1, 0
+    li t2, 0
+    li t3, 0
+    li t4, 0
+    li t5, 0
+    li t6, 0
+    li a1, 0
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    li a5, 0
+    li a6, 0
+    li a7, 0
+    sret
 /*-----------------------------------------------------------*/
 
 /* Called with a0 = scause, a1 = sepc, a2 = stval. */
@@ -123,8 +170,22 @@ handle_exception:
     bne a0, t0, user_exception
     load_x t0, portFRAME_X( 17 ) * portWORD_SIZE( s0 )   /* Saved a7. */
     li t1, portECALL_YIELD
-    bne t0, t1, user_exception
+    beq t0, t1, user_yield
 
+    li t1, NUM_SYSTEM_CALLS
+    bgeu t0, t1, user_exception
+    la t1, uxSystemCallImplementations
+    slli t2, t0, 3
+    add t1, t1, t2
+    load_x t1, 0( t1 )
+    beqz t1, user_exception             /* API disabled in FreeRTOSConfig.h. */
+
+    mv a0, s0
+    mv a1, t0
+    call vPortSystemCallEnter
+    j processed_source
+
+user_yield:
     addi a1, a1, 4
     store_x a1, portFRAME_EPC * portWORD_SIZE( s0 )
     call vTaskSwitchContext

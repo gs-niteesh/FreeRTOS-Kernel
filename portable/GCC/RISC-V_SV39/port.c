@@ -40,6 +40,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "portMMU.h"
+#include "mpu_syscall_numbers.h"
 
 #undef MPU_WRAPPERS_INCLUDED_FROM_API_FILE
 
@@ -108,6 +109,9 @@ static BaseType_t xSchedulerRunning PRIVILEGED_DATA = pdFALSE;
 _Static_assert( _Alignof( xMPU_SETTINGS ) <= sizeof( StackType_t * ), "xMPU_SETTINGS alignment pads the TCB" );
 _Static_assert( portTCB_KERNEL_STACK_TOP_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, pxKernelStackTop ), "portTCB_KERNEL_STACK_TOP_OFFSET mismatch" );
 _Static_assert( portTCB_SATP_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, ullSatp ), "portTCB_SATP_OFFSET mismatch" );
+_Static_assert( portTCB_SYSTEM_CALL_SP_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, uxSystemCallSp ), "portTCB_SYSTEM_CALL_SP_OFFSET mismatch" );
+_Static_assert( portTCB_SYSTEM_CALL_RA_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, uxSystemCallRa ), "portTCB_SYSTEM_CALL_RA_OFFSET mismatch" );
+_Static_assert( portTCB_SYSTEM_CALL_PC_OFFSET == sizeof( StackType_t * ) + offsetof( xMPU_SETTINGS, uxSystemCallPc ), "portTCB_SYSTEM_CALL_PC_OFFSET mismatch" );
 
 #if ( INCLUDE_vTaskDelete != 1 )
     #error "The RISC-V_SV39 port deletes faulting unprivileged tasks: set INCLUDE_vTaskDelete to 1."
@@ -278,8 +282,40 @@ static void prvUserTaskFaultExit( uint64_t ullScause,
 /*-----------------------------------------------------------*/
 
 /*
- * Called from the trap handler for any exception taken in U-mode (other than
- * a yield).  Kernel APIs cannot be used from trap context, so the frame is
+ * Called from the trap handler for a U-mode ecall with a valid system call
+ * number.  Like a fault, the frame is rewritten rather than the Impl called
+ * from trap context: the task resumes in S-mode, with interrupts enabled, on
+ * its kernel stack, in MPU_<API>Impl with its argument registers untouched.
+ * The Impl returns into vPortSystemCallExit (portASM.S), which goes back to
+ * the instruction after the ecall in U-mode with the result in a0.
+ */
+void vPortSystemCallEnter( StackType_t * pxFrame,
+                           UBaseType_t uxSystemCallNumber ) PRIVILEGED_FUNCTION;
+
+void vPortSystemCallEnter( StackType_t * pxFrame,
+                           UBaseType_t uxSystemCallNumber )
+{
+    extern UBaseType_t uxSystemCallImplementations[ NUM_SYSTEM_CALLS ];
+    extern void vPortSystemCallExit( void );
+    xMPU_SETTINGS * xMPUSettings = xTaskGetMPUSettings( NULL );
+    StackType_t uxGlobalPointer;
+
+    __asm volatile ( "mv %0, gp" : "=r" ( uxGlobalPointer ) );
+
+    xMPUSettings->uxSystemCallSp = pxFrame[ portFRAME_X( 2 ) ];
+    xMPUSettings->uxSystemCallRa = pxFrame[ portFRAME_X( 1 ) ];
+    xMPUSettings->uxSystemCallPc = pxFrame[ portFRAME_EPC ] + 4;
+
+    pxFrame[ portFRAME_EPC ] = uxSystemCallImplementations[ uxSystemCallNumber ];
+    pxFrame[ portFRAME_STATUS ] = ( pxFrame[ portFRAME_STATUS ] & ~( ( StackType_t ) portSSTATUS_SIE ) ) | portSSTATUS_SPP | portSSTATUS_SPIE;
+    pxFrame[ portFRAME_X( 1 ) ] = ( StackType_t ) vPortSystemCallExit;
+    pxFrame[ portFRAME_X( 2 ) ] = ( StackType_t ) xMPUSettings->pxKernelStackTop;
+    pxFrame[ portFRAME_X( 3 ) ] = uxGlobalPointer;
+}
+/*-----------------------------------------------------------*/
+
+/*
+ * Called from the trap handler for any other exception taken in U-mode.  Kernel APIs cannot be used from trap context, so the frame is
  * rewritten instead: the task resumes in S-mode, on its now empty kernel
  * stack, in prvUserTaskFaultExit(), which deletes it.
  */

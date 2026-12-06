@@ -38,6 +38,11 @@
  * its stack and its regions again with U=1.  Subtrees it does not change stay
  * shared with the kernel root.
  *
+ * The one exception to virtual == physical: in task roots the page holding
+ * ullPortPrivilegeFlag maps to an all-zero page.  The flag thus reads 1 only
+ * through the kernel root, i.e. only in S-mode, which is how the MPU wrappers
+ * tell privileged callers from unprivileged ones.
+ *
  * The linker script provides page-aligned __kernel_text_*, __user_text_*,
  * __rodata_* and __kernel_data_* symbols.
  */
@@ -78,6 +83,10 @@ static size_t uxPageTablesUsed = 0;
 
 static uint64_t * pxKernelRootTable = NULL;
 uint64_t ullPortKernelSatp = 0;
+
+/* Whole pages, so remapping the flag's page hides nothing else. */
+const uint64_t ullPortPrivilegeFlag[ portPTES_PER_TABLE ] __attribute__( ( aligned( portPAGE_SIZE ), section( ".rodata.ullPortPrivilegeFlag" ) ) ) = { 1 };
+static const uint64_t ullZeroPage[ portPTES_PER_TABLE ] __attribute__( ( aligned( portPAGE_SIZE ), section( ".rodata.ullZeroPage" ) ) ) = { 0 };
 /*-----------------------------------------------------------*/
 
 static uint64_t * prvAllocatePageTable( void )
@@ -97,10 +106,12 @@ static uint64_t * prvAllocatePageTable( void )
 }
 /*-----------------------------------------------------------*/
 
-static void prvMapRange( uint64_t * pxRootTable,
-                         uintptr_t uxStart,
-                         uintptr_t uxEnd,
-                         uint64_t ullFlags )
+/* Maps [uxStart, uxEnd) to physical memory starting at uxPhysical. */
+static void prvMapRangeTo( uint64_t * pxRootTable,
+                           uintptr_t uxStart,
+                           uintptr_t uxEnd,
+                           uintptr_t uxPhysical,
+                           uint64_t ullFlags )
 {
     uintptr_t uxAddress;
     uint64_t * pxTable;
@@ -108,10 +119,11 @@ static void prvMapRange( uint64_t * pxRootTable,
     uint64_t * pxCopy;
     int iLevel, i;
 
+    uxPhysical -= uxStart & ( portPAGE_SIZE - 1 );
     uxStart &= ~( portPAGE_SIZE - 1 );
     uxEnd = ( uxEnd + portPAGE_SIZE - 1 ) & ~( portPAGE_SIZE - 1 );
 
-    for( uxAddress = uxStart; uxAddress < uxEnd; uxAddress += portPAGE_SIZE )
+    for( uxAddress = uxStart; uxAddress < uxEnd; uxAddress += portPAGE_SIZE, uxPhysical += portPAGE_SIZE )
     {
         pxTable = pxRootTable;
 
@@ -144,8 +156,17 @@ static void prvMapRange( uint64_t * pxRootTable,
         }
 
         pxTable[ ( uxAddress >> portPAGE_SHIFT ) & ( portPTES_PER_TABLE - 1 ) ] =
-            ( ( uxAddress >> portPAGE_SHIFT ) << portPTE_PPN_SHIFT ) | ullFlags | portPTE_V | portPTE_A | portPTE_D;
+            ( ( uxPhysical >> portPAGE_SHIFT ) << portPTE_PPN_SHIFT ) | ullFlags | portPTE_V | portPTE_A | portPTE_D;
     }
+}
+/*-----------------------------------------------------------*/
+
+static void prvMapRange( uint64_t * pxRootTable,
+                         uintptr_t uxStart,
+                         uintptr_t uxEnd,
+                         uint64_t ullFlags )
+{
+    prvMapRangeTo( pxRootTable, uxStart, uxEnd, uxStart, ullFlags );
 }
 /*-----------------------------------------------------------*/
 
@@ -220,6 +241,7 @@ uint64_t ullPortCreateTaskRoot( const xMPU_SETTINGS * xMPUSettings )
 
     prvMapRange( pxRootTable, ( uintptr_t ) __user_text_start__, ( uintptr_t ) __user_text_end__, portPTE_U | portPTE_R | portPTE_X );
     prvMapRange( pxRootTable, ( uintptr_t ) __rodata_start__, ( uintptr_t ) __rodata_end__, portPTE_U | portPTE_R );
+    prvMapRangeTo( pxRootTable, ( uintptr_t ) ullPortPrivilegeFlag, ( uintptr_t ) ullPortPrivilegeFlag + portPAGE_SIZE, ( uintptr_t ) ullZeroPage, portPTE_U | portPTE_R );
     prvMapRange( pxRootTable, ( uintptr_t ) xMPUSettings->pxStackStart, ( uintptr_t ) xMPUSettings->pxStackStart + xMPUSettings->uxStackBytes, portPTE_U | portPTE_R | portPTE_W );
 
     if( xMPUSettings->pxRegions != NULL )

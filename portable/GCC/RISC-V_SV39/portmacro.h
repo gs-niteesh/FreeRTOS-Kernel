@@ -108,11 +108,15 @@ struct xMEMORY_REGION;
 
 typedef struct MPU_SETTINGS
 {
-    /* pxKernelStackTop and ullSatp are read by the trap return path at fixed
-     * offsets (portArch.h): loaded into sscratch and satp whenever the task
-     * returns to U-mode. */
+    /* The first five members are read from assembly at fixed offsets
+     * (portArch.h).  pxKernelStackTop and ullSatp are loaded into sscratch and
+     * satp whenever the task returns to U-mode.  The uxSystemCall* members
+     * hold the caller's state while the task runs a system call. */
     StackType_t * pxKernelStackTop;
     uint64_t ullSatp;
+    UBaseType_t uxSystemCallSp;
+    UBaseType_t uxSystemCallRa;
+    UBaseType_t uxSystemCallPc;
     UBaseType_t uxTaskFlags;
 
     /* Only valid between vPortStoreTaskMPUSettings() and

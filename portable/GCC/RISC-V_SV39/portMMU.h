@@ -28,7 +28,7 @@
 
 /*
  * Sv39 page tables for the RISC-V_SV39 port.  Single address space:
- * virtual == physical everywhere.  Only 4 KiB leaves are used and only the
+ * virtual == physical (except the privilege flag page, see portMMU.c).  Only 4 KiB leaves are used and only the
  * pages that are actually needed are mapped.  Page-table pages come from a
  * static pool (configPAGE_TABLE_POOL_SIZE pages) and are never freed, not even
  * when a task is deleted.

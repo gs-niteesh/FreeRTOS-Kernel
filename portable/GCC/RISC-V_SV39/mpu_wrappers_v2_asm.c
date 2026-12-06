@@ -31,8 +31,10 @@
  * MPU_<API> and MPU_<API>Entry both end up in MPU_<API>Impl.  The list and its
  * #if conditions mirror GCC/ARM_CM4_MPU/mpu_wrappers_v2_asm.c.
  *
- * TODO (step 5): unprivileged callers must enter through an ecall.  Until
- * then every caller is assumed to be privileged and tail-calls the Impl.
+ * ullPortPrivilegeFlag reads 1 through the kernel root and 0 through any task
+ * root (see portMMU.c), i.e. it tells whether the caller runs in S-mode.
+ * S-mode callers tail-call the Impl; U-mode callers ecall with the system
+ * call number in a7 and get the result back in a0, as from a normal call.
  */
 
 /* Defining MPU_WRAPPERS_INCLUDED_FROM_API_FILE prevents task.h from redefining
@@ -50,14 +52,22 @@
 
 #undef MPU_WRAPPERS_INCLUDED_FROM_API_FILE
 
-#define portSYSTEM_CALL_ENTRY( xEntry, xImpl )                       \
-    __asm__ ( ".pushsection freertos_system_calls, \"ax\"   \n"    \
-              ".global MPU_" #xEntry "                    \n"    \
-              ".type MPU_" #xEntry ", @function           \n"    \
-              "MPU_" #xEntry ":                           \n"    \
-              "    tail MPU_" #xImpl "Impl                \n"    \
-              ".size MPU_" #xEntry ", . - MPU_" #xEntry " \n"    \
-              ".popsection                                \n" );
+#define portSTRINGIFY( x )                  #x
+#define portEXPAND_AND_STRINGIFY( x )       portSTRINGIFY( x )
+
+#define portSYSTEM_CALL_ENTRY( xEntry, xImpl )                                          \
+    __asm__ ( ".pushsection freertos_system_calls, \"ax\"                     \n"       \
+              ".global MPU_" #xEntry "                                      \n"       \
+              ".type MPU_" #xEntry ", @function                             \n"       \
+              "MPU_" #xEntry ":                                             \n"       \
+              "    ld t0, ullPortPrivilegeFlag                              \n"       \
+              "    bnez t0, 1f                                              \n"       \
+              "    li a7, " portEXPAND_AND_STRINGIFY( SYSTEM_CALL_ ## xImpl ) " \n"   \
+              "    ecall                                                    \n"       \
+              "    ret                                                      \n"       \
+              "1:  tail MPU_" #xImpl "Impl                                  \n"       \
+              ".size MPU_" #xEntry ", . - MPU_" #xEntry "                   \n"       \
+              ".popsection                                                  \n" );
 /*-----------------------------------------------------------*/
 
 #if ( configUSE_MPU_WRAPPERS_V1 == 0 )
