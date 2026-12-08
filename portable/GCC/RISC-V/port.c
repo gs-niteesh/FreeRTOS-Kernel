@@ -137,15 +137,17 @@ size_t xTaskReturnAddress = ( size_t ) portTASK_RETURN_ADDRESS;
 
         pullMachineTimerCompareRegister = ( volatile uint64_t * ) ( configMTIMECMP_BASE_ADDRESS + ( ulHartId * sizeof( uint64_t ) ) );
 
-        do
-        {
-            ulCurrentTimeHigh = *pulTimeHigh;
-            ulCurrentTimeLow = *pulTimeLow;
-        } while( ulCurrentTimeHigh != *pulTimeHigh );
+        // do
+        // {
+        //     ulCurrentTimeHigh = *pulTimeHigh;
+        //     ulCurrentTimeLow = *pulTimeLow;
+        // } while( ulCurrentTimeHigh != *pulTimeHigh );
 
-        ullNextTime = ( uint64_t ) ulCurrentTimeHigh;
-        ullNextTime <<= 32ULL; /* High 4-byte word is 32-bits up. */
-        ullNextTime |= ( uint64_t ) ulCurrentTimeLow;
+        // ullNextTime = ( uint64_t ) ulCurrentTimeHigh;
+        // ullNextTime <<= 32ULL; /* High 4-byte word is 32-bits up. */
+        // ullNextTime |= ( uint64_t ) ulCurrentTimeLow;
+
+        ullNextTime = *(volatile uint64_t * const)(configMTIME_BASE_ADDRESS);
         ullNextTime += ( uint64_t ) uxTimerIncrementsForOneTick;
         *pullMachineTimerCompareRegister = ullNextTime;
 
